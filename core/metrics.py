@@ -13,6 +13,8 @@ METRIC_COLUMNS = [
     "aspect_ratio",
     "area_um2",
     "equivalent_diameter_um",
+    "circularity",
+    "solidity",
 ]
 
 
@@ -20,7 +22,7 @@ def compute_metrics(
     contours: list[np.ndarray],
     um_per_px: float = 1.0,
 ) -> pd.DataFrame:
-    """Compute geometric and calibrated metrics for each contour as a DataFrame.
+    """Compute geometric, shape, and calibrated metrics for each contour as a DataFrame.
 
     Args:
         contours: List of OpenCV contours (1-based particle_id follows list order).
@@ -33,6 +35,8 @@ def compute_metrics(
       - aspect_ratio: Bounding box width divided by height (w / h).
       - area_um2: Calibrated area in micrometers squared, A * (um_per_px ** 2).
       - equivalent_diameter_um: Calibrated equivalent diameter in micrometers.
+      - circularity: 4 * pi * area / perimeter^2, clamped to [0.0, 1.0] (1.0 is a circle).
+      - solidity: area / convex_hull_area, clamped to [0.0, 1.0] (1.0 is fully convex).
     """
     if um_per_px <= 0:
         raise ValueError(f"um_per_px must be positive, got {um_per_px}")
@@ -47,6 +51,20 @@ def compute_metrics(
         area_um2 = area_px * (um_per_px**2)
         equivalent_diameter_um = equivalent_diameter_px * um_per_px
 
+        perimeter = float(cv2.arcLength(contour, True))
+        if perimeter > 0.0:
+            raw_circularity = (4.0 * math.pi * area_px) / (perimeter**2)
+            circularity = min(1.0, max(0.0, raw_circularity))
+        else:
+            circularity = 0.0
+
+        hull = cv2.convexHull(contour)
+        hull_area = float(cv2.contourArea(hull))
+        if hull_area > 0.0:
+            solidity = min(1.0, max(0.0, area_px / hull_area))
+        else:
+            solidity = 0.0
+
         rows.append(
             {
                 "particle_id": particle_id,
@@ -55,6 +73,8 @@ def compute_metrics(
                 "aspect_ratio": aspect_ratio,
                 "area_um2": area_um2,
                 "equivalent_diameter_um": equivalent_diameter_um,
+                "circularity": circularity,
+                "solidity": solidity,
             }
         )
 

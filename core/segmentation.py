@@ -94,6 +94,44 @@ def _draw_centered_id(
     )
 
 
+def filter_border_contours(
+    contours: list[np.ndarray],
+    image_shape: tuple[int, ...],
+    margin: int = 1,
+) -> list[np.ndarray]:
+    """Drop contours whose bounding box touches or enters the image border margin.
+
+    Using margin=1 catches both contours touching pixel 0 / edge-1 and Watershed
+    contours stopped by the 1-pixel outer ridge at pixel 1 / edge-2.
+
+    Args:
+        contours: List of OpenCV contours to filter.
+        image_shape: Image shape tuple (height, width[, channels]).
+        margin: Border strip width in pixels (>= 0).
+
+    Returns:
+        Contours strictly inside the image margin, preserving their original order.
+    """
+    if margin < 0:
+        raise ValueError(f"margin must be >= 0, got {margin}")
+
+    img_h, img_w = image_shape[:2]
+    kept: list[np.ndarray] = []
+
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        touches_edge = (
+            x <= margin
+            or y <= margin
+            or (x + w) >= (img_w - margin)
+            or (y + h) >= (img_h - margin)
+        )
+        if not touches_edge:
+            kept.append(contour)
+
+    return kept
+
+
 def detect_contours(
     image: np.ndarray,
     binary_mask: np.ndarray,
