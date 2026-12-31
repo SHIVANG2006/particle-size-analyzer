@@ -1,4 +1,4 @@
-"""Particle measurement utilities for the Particle Size Analyzer baseline."""
+"""Particle measurement and PSD summary utilities for the Particle Size Analyzer."""
 
 import math
 
@@ -11,17 +11,32 @@ METRIC_COLUMNS = [
     "area_px",
     "equivalent_diameter_px",
     "aspect_ratio",
+    "area_um2",
+    "equivalent_diameter_um",
 ]
 
 
-def compute_metrics(contours: list[np.ndarray]) -> pd.DataFrame:
-    """Compute basic geometric metrics for each contour and return a DataFrame.
+def compute_metrics(
+    contours: list[np.ndarray],
+    um_per_px: float = 1.0,
+) -> pd.DataFrame:
+    """Compute geometric and calibrated metrics for each contour as a DataFrame.
 
-    Metrics computed per particle (1-based particle_id matching detect_contours):
+    Args:
+        contours: List of OpenCV contours (1-based particle_id follows list order).
+        um_per_px: Spatial calibration factor in micrometers per pixel (> 0).
+            Defaults to 1.0 (calibrated values match pixel values).
+
+    Metrics computed per particle:
       - area_px: Contour area in pixels squared (A).
-      - equivalent_diameter_px: Diameter of a circle with the same area, 2 * sqrt(A / pi).
+      - equivalent_diameter_px: Diameter of a circle with equal area, 2 * sqrt(A / pi).
       - aspect_ratio: Bounding box width divided by height (w / h).
+      - area_um2: Calibrated area in micrometers squared, A * (um_per_px ** 2).
+      - equivalent_diameter_um: Calibrated equivalent diameter in micrometers.
     """
+    if um_per_px <= 0:
+        raise ValueError(f"um_per_px must be positive, got {um_per_px}")
+
     rows = []
 
     for particle_id, contour in enumerate(contours, start=1):
@@ -29,6 +44,8 @@ def compute_metrics(contours: list[np.ndarray]) -> pd.DataFrame:
         equivalent_diameter_px = 2.0 * math.sqrt(area_px / math.pi)
         _, _, w, h = cv2.boundingRect(contour)
         aspect_ratio = float(w) / h if h > 0 else 0.0
+        area_um2 = area_px * (um_per_px**2)
+        equivalent_diameter_um = equivalent_diameter_px * um_per_px
 
         rows.append(
             {
@@ -36,7 +53,63 @@ def compute_metrics(contours: list[np.ndarray]) -> pd.DataFrame:
                 "area_px": area_px,
                 "equivalent_diameter_px": equivalent_diameter_px,
                 "aspect_ratio": aspect_ratio,
+                "area_um2": area_um2,
+                "equivalent_diameter_um": equivalent_diameter_um,
             }
         )
 
     return pd.DataFrame(rows, columns=METRIC_COLUMNS)
+
+
+def compute_psd_summary(
+    df: pd.DataFrame,
+    diameter_col: str | None = None,
+) -> dict[str, float | int | str]:
+    """Compute Particle Size Distribution (PSD) summary statistics and percentiles.
+
+    Uses ``equivalent_diameter_um`` by default when present, falling back to
+    ``equivalent_diameter_px``. Empty DataFrames return zeros cleanly.
+
+    Returns:
+        Dictionary with keys: total_count, mean_diameter, median_diameter,
+        d10, d50, d90, and diameter_column.
+    """
+    if diameter_col is None:
+        if "equivalent_diameter_um" in df.columns:
+            diameter_col = "equivalent_diameter_um"
+        elif "equivalent_diameter_px" in df.columns:
+            diameter_col = "equivalent_diameter_px"
+        else:
+            raise ValueError(
+                "DataFrame must contain 'equivalent_diameter_um' or "
+                "'equivalent_diameter_px' (or specify diameter_col explicitly)."
+            )
+    elif diameter_col not in df.columns:
+        raise ValueError(f"Column {diameter_col!r} not found in DataFrame.")
+
+    if df.empty:
+        diameters = np.array([], dtype=float)
+    else:
+        diameters = df[diameter_col].dropna().to_numpy(dtype=float)
+
+    if diameters.size == 0:
+        return {
+            "total_count": 0,
+            "mean_diameter": 0.0,
+            "median_diameter": 0.0,
+            "d10": 0.0,
+            "d50": 0.0,
+            "d90": 0.0,
+            "diameter_column": diameter_col,
+        }
+
+    d10, d50, d90 = (float(v) for v in np.percentile(diameters, [10, 50, 90]))
+    return {
+        "total_count": int(diameters.size),
+        "mean_diameter": float(np.mean(diameters)),
+        "median_diameter": float(np.median(diameters)),
+        "d10": d10,
+        "d50": d50,
+        "d90": d90,
+        "diameter_column": diameter_col,
+    }
